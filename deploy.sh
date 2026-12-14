@@ -162,7 +162,7 @@ YT_API_KEY=ShrutiBotsmBVIbMYoeiwRomZPwERG
 # Bot Images & Settings
 PING_IMG=https://files.catbox.moe/xmcz1p.jpg
 AUTO_LEAVE=False
-AUTO_END=True
+AUTO_END=False
 EOF
     echo -e "${GREEN}[✓] .env file saved successfully!${NC}"
 fi
