@@ -156,8 +156,8 @@ MONGO_URL=${input_mongo_url}
 SESSION=${input_session}
 
 # YouTube Streaming & Download Engine
-YT_API_URL=https://api.arcmusic.fun
-YT_API_KEY=ARC5c354b8ef8b2b1ef5d9e8b
+YT_API_URL=https://api.shrutibots.in
+YT_API_KEY=ShrutiBotsmBVIbMYoeiwRomZPwERG
 
 # Bot Images & Settings
 PING_IMG=https://files.catbox.moe/xmcz1p.jpg

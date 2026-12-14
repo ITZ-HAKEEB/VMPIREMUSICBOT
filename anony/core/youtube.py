@@ -305,12 +305,83 @@ class YouTube:
             pass
         return tracks
 
+    async def _get_related_shrutibots(
+        self,
+        video_id: str,
+        base_url: str,
+        api_key: str,
+        video: bool = False,
+        limit: int = 15,
+    ) -> list[Track]:
+        tracks: list[Track] = []
+        url = f"{base_url.rstrip('/')}/autoplay"
+        params = {"video_id": video_id, "api_key": api_key}
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                url,
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status != 200:
+                    return tracks
+                data = await resp.json()
+
+        for item in data.get("tracks", []):
+            cid = item.get("video_id")
+            t_title = item.get("title") or ""
+            if not cid or not t_title or cid == video_id:
+                continue
+            try:
+                dur_sec = int(item.get("duration") or 0)
+            except (TypeError, ValueError):
+                dur_sec = 0
+            dur = f"{dur_sec // 60}:{dur_sec % 60:02d}" if dur_sec > 0 else "0:00"
+            thumb_url = (
+                item.get("thumbnail") or f"https://i.ytimg.com/vi/{cid}/hqdefault.jpg"
+            ).split("?")[0]
+            trk = Track(
+                id=cid,
+                channel_name=item.get("artist") or "",
+                duration=dur,
+                duration_sec=dur_sec,
+                title=t_title[:25],
+                thumbnail=thumb_url,
+                url=f"https://www.youtube.com/watch?v={cid}",
+                user="˹ᴧᴜᴛᴏᴘʟᴧʏ˼ 📻",
+                video=video,
+                file_path=self.get_local_path(cid, video),
+            )
+            tracks.append(trk)
+            if len(tracks) >= limit:
+                break
+        return tracks
+
     async def get_related(
         self, video_id: str, title: str = "", video: bool = False, limit: int = 15
     ) -> list[Track]:
         tracks: list[Track] = []
         if not video_id and not title:
             return tracks
+
+        # Strategy 0: ShrutiBots /autoplay endpoint
+        if video_id:
+            try:
+                from anony import config
+
+                api_url = (getattr(config, "YT_API_URL", None) or "").rstrip("/")
+                api_key = getattr(config, "YT_API_KEY", None) or ""
+                if api_key and "shrutibots" in api_url.lower():
+                    tracks = await self._get_related_shrutibots(
+                        video_id=video_id,
+                        base_url=api_url,
+                        api_key=api_key,
+                        video=video,
+                        limit=limit,
+                    )
+                    if tracks:
+                        return tracks
+            except Exception as e:
+                logger.warning(f"ShrutiBots autoplay error: {e}")
 
         # Strategy 1: YouTube Innertube /youtubei/v1/next endpoint
         if video_id:
@@ -482,11 +553,16 @@ class YouTube:
         # =========================================================================
         # PROCESS 2: New song -> Live download by Dedicated API
         # =========================================================================
-        primary_url = getattr(config, "YT_API_URL", None)
+        primary_url = (getattr(config, "YT_API_URL", None) or "").rstrip("/")
         primary_key = getattr(config, "YT_API_KEY", None)
 
         if primary_url and primary_key:
-            if "arcmusic" in primary_url.lower():
+            if "shrutibots" in primary_url.lower():
+                res = await self._download_from_shrutibots_api(video_id, primary_url, primary_key, is_video=video)
+                if res and Path(res).exists() and Path(res).stat().st_size > 1024:
+                    self._persist_song(res, video_id, title, duration, video)
+                    return res
+            elif "arcmusic" in primary_url.lower():
                 res = await self._download_from_arc_api(video_id, primary_url, primary_key, is_video=video)
                 if res and Path(res).exists() and Path(res).stat().st_size > 1024:
                     self._persist_song(res, video_id, title, duration, video)
@@ -508,11 +584,10 @@ class YouTube:
         # =========================================================================
         # PROCESS 4: Failover API Pool & Local yt-dlp Extractor
         # =========================================================================
-        if not video:
-            res = await self._download_via_fallback_api_pool(video_id)
-            if res and Path(res).exists() and Path(res).stat().st_size > 1024:
-                self._persist_song(res, video_id, title, duration, video)
-                return res
+        res = await self._download_via_fallback_api_pool(video_id, is_video=video)
+        if res and Path(res).exists() and Path(res).stat().st_size > 1024:
+            self._persist_song(res, video_id, title, duration, video)
+            return res
 
         # Local yt-dlp extractor fallback
         res = await self._download_via_ytdlp(video_id, video=video)
@@ -541,6 +616,96 @@ class YouTube:
                         json.dump(self.tracks_cache[video_id], f, ensure_ascii=False)
             except Exception:
                 pass
+
+    async def _download_from_shrutibots_api(
+        self, video_id: str, base_url: str, api_key: str, is_video: bool = False
+    ) -> str | None:
+        """Download audio or video directly from ShrutiBots API (/stream or /download)."""
+        base_url = base_url.rstrip("/")
+        media_type = "video" if is_video else "audio"
+        if video_id.startswith("http"):
+            req_url = f"{base_url}/download"
+            params = {"url": video_id, "type": media_type, "api_key": api_key}
+        else:
+            req_url = f"{base_url}/stream/{video_id}"
+            params = {"type": media_type, "api_key": api_key}
+
+        ext_map = {
+            "audio/mp4": "m4a",
+            "audio/webm": "webm",
+            "audio/mpeg": "mp3",
+            "video/mp4": "mp4",
+        }
+
+        try:
+            dl_timeout = aiohttp.ClientTimeout(connect=10, sock_read=60, total=300)
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    req_url,
+                    params=params,
+                    headers={"User-Agent": "VampireMusicBot/3.0"},
+                    timeout=dl_timeout,
+                ) as resp:
+                    ct = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                    if resp.status != 200 or ct in ("application/json", "text/plain", "text/html"):
+                        err_detail = ""
+                        try:
+                            err_body = await resp.text()
+                            try:
+                                err_json = json.loads(err_body)
+                                err_detail = err_json.get("detail", err_body[:200])
+                            except Exception:
+                                err_detail = err_body[:200]
+                        except Exception:
+                            pass
+                        logger.warning(
+                            f"ShrutiBots API returned HTTP {resp.status} ({ct}) for {video_id}: {err_detail}"
+                        )
+                        return None
+
+                    if is_video:
+                        ext = "mp4"
+                    else:
+                        ext = ext_map.get(ct)
+                        if not ext:
+                            disp = resp.headers.get("Content-Disposition") or ""
+                            m = re.search(r'filename="?[^"]+\.([A-Za-z0-9]+)"?', disp)
+                            ext = (
+                                m.group(1).lower()
+                                if m and m.group(1).lower() in ("mp3", "webm", "m4a", "opus", "mp4")
+                                else "m4a"
+                            )
+
+                    id_match = re.search(r"([A-Za-z0-9_-]{11})", video_id)
+                    safe_id = video_id if not video_id.startswith("http") else (id_match.group(1) if id_match else "track")
+                    out_file = f"downloads/{safe_id}.{ext}"
+                    tmp_out = f"{out_file}.tmp"
+                    Path("downloads").mkdir(parents=True, exist_ok=True)
+
+                    expected_len = resp.headers.get("Content-Length")
+                    written = 0
+                    with open(tmp_out, "wb") as f:
+                        async for chunk in resp.content.iter_chunked(256 * 1024):
+                            f.write(chunk)
+                            written += len(chunk)
+
+                    if expected_len and expected_len.isdigit() and written < int(expected_len):
+                        Path(tmp_out).unlink(missing_ok=True)
+                        logger.warning(
+                            f"ShrutiBots download truncated for {safe_id}: got {written}/{expected_len} bytes"
+                        )
+                        return None
+
+                    if Path(tmp_out).exists() and Path(tmp_out).stat().st_size > 1024:
+                        os.replace(tmp_out, out_file)
+                        logger.info(
+                            f"[SHRUTIBOTS HIT] Downloaded {safe_id} ({media_type}, {ct}) -> {out_file} ({written} bytes)"
+                        )
+                        return out_file
+                    Path(tmp_out).unlink(missing_ok=True)
+        except Exception as e:
+            logger.warning(f"ShrutiBots download failed for {video_id}: {e}")
+        return None
 
     async def _download_from_arc_api(self, video_id: str, base_url: str, api_key: str, is_video: bool = False) -> str | None:
         """Download song or video using ArcMusic API v2."""
@@ -637,6 +802,8 @@ class YouTube:
 
     async def _live_download_api(self, video_id: str, base_url: str, api_key: str) -> str | None:
         """Process 2: Live download stream from dedicated API."""
+        if "shrutibots" in base_url.lower():
+            return await self._download_from_shrutibots_api(video_id, base_url, api_key, is_video=False)
         if "arcmusic" in base_url.lower():
             return await self._download_from_arc_api(video_id, base_url, api_key, is_video=False)
         base_url = base_url.rstrip("/")
@@ -687,6 +854,8 @@ class YouTube:
 
     async def _complete_download_api(self, video_id: str, base_url: str, api_key: str) -> str | None:
         """Process 3: Complete download (100% cached audio file) from dedicated API."""
+        if "shrutibots" in base_url.lower():
+            return await self._download_from_shrutibots_api(video_id, base_url, api_key, is_video=False)
         if "arcmusic" in base_url.lower():
             return await self._download_from_arc_api(video_id, base_url, api_key, is_video=False)
         base_url = base_url.rstrip("/")
@@ -713,11 +882,12 @@ class YouTube:
             logger.warning(f"[PROCESS 3 FAIL] Complete download via dedicated API {base_url} failed for {video_id}: {e}")
         return None
 
-    async def _download_via_fallback_api_pool(self, video_id: str) -> str | None:
+    async def _download_via_fallback_api_pool(self, video_id: str, is_video: bool = False) -> str | None:
         """Process 4a: Failover API pool (trying other active fleet APIs)."""
         from anony import config
         primary_url = (getattr(config, "YT_API_URL", None) or "").rstrip("/")
         api_pool = [
+            {"name": "ShrutiBots", "url": "https://api.shrutibots.in", "key": "ShrutiBotsmBVIbMYoeiwRomZPwERG"},
             {"name": "ArcMusic", "url": "https://api.arcmusic.fun", "key": "ARC5c354b8ef8b2b1ef5d9e8b"},
             {"name": "Noah", "url": "https://noah-api-v3-12d3419875af.herokuapp.com", "key": "Noah-LrTinhpR67h7C_HoCGykI9wHARDRJPJVz3TwBSq6wd4"},
             {"name": "Titanic", "url": "https://titanic-api-v3-01462a8481af.herokuapp.com", "key": "titanic_lhQkzaBhIQTwpquq_XBIfBI52wtN49fhdTOBBBkfLNo"},
@@ -731,10 +901,17 @@ class YouTube:
             c_url = item["url"].rstrip("/")
             if c_url == primary_url:
                 continue
-            if "arcmusic" in c_url.lower():
-                res = await self._download_from_arc_api(video_id, c_url, item["key"])
+            if "shrutibots" in c_url.lower():
+                res = await self._download_from_shrutibots_api(video_id, c_url, item["key"], is_video=is_video)
                 if res:
                     return res
+                continue
+            if "arcmusic" in c_url.lower():
+                res = await self._download_from_arc_api(video_id, c_url, item["key"], is_video=is_video)
+                if res:
+                    return res
+                continue
+            if is_video:
                 continue
             # Try complete download first on backup
             res = await self._complete_download_api(video_id, c_url, item["key"])

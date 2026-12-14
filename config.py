@@ -29,8 +29,8 @@ class Config:
         self.VPS_STORAGE_URL = getenv("VPS_STORAGE_URL", default_vps).rstrip("/")
         self.VPS_API_KEY = getenv("VPS_API_KEY", "anku_storage_vps_key_2026")
 
-        self.YT_API_URL = getenv("YT_API_URL") or getenv("FALLBACK_API_URL") or getenv("RAILWAY_YT_API_URL") or getenv("TITANIC_API_URL") or "https://api.arcmusic.fun"
-        self.YT_API_KEY = getenv("YT_API_KEY") or getenv("FALLBACK_API_KEY") or getenv("RAILWAY_YT_API_KEY") or getenv("TITANIC_API_KEY") or "ARCa6533965fe565318621ecd"
+        self.YT_API_URL = (getenv("YT_API_URL") or getenv("FALLBACK_API_URL") or getenv("RAILWAY_YT_API_URL") or getenv("TITANIC_API_URL") or "https://api.shrutibots.in").rstrip("/")
+        self.YT_API_KEY = getenv("YT_API_KEY") or getenv("FALLBACK_API_KEY") or getenv("RAILWAY_YT_API_KEY") or getenv("TITANIC_API_KEY") or "ShrutiBotsmBVIbMYoeiwRomZPwERG"
 
         self.SUPPORT_CHANNEL = getenv("SUPPORT_CHANNEL", "https://t.me/lVAMPIRE_NETWORKl")
         self.SUPPORT_CHAT = getenv("SUPPORT_CHAT", "https://t.me/lVAMPIRE_NETWORKl")
